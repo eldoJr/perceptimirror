@@ -36,8 +36,11 @@ export function detectFace(video: HTMLVideoElement, ts: number): Box | null {
   const H = video.videoHeight
   const cx = ((minX + maxX) / 2) * W
   const cy = ((minY + maxY) / 2) * H
-  const side = Math.max((maxX - minX) * W, (maxY - minY) * H) * 1.1
-  return { x: cx - side / 2, y: cy - side / 2, w: side, h: side }
+  const side = Math.max((maxX - minX) * W, (maxY - minY) * H) * 1.05
+  // Outer eye corners (MediaPipe mesh indices 33 and 263) give the head roll.
+  const l = lm[33], r = lm[263]
+  const roll = Math.atan2((r.y - l.y) * H, (r.x - l.x) * W)
+  return { x: cx - side / 2, y: cy - side / 2, w: side, h: side, roll }
 }
 
 export function disposeFaceDetector(): void {

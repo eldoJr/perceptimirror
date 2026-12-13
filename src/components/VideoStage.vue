@@ -17,11 +17,11 @@ onBeforeUnmount(() => stopPipeline(video.value))
 
 // Overlay box in % of the (mirrored) frame.
 const boxStyle = computed(() => {
-  const p = s.prediction
+  const b = s.box
   const v = video.value
-  if (!p || !v || !v.videoWidth) return { opacity: 0 }
+  if (!b || !v || !v.videoWidth) return { opacity: 0 }
   const W = v.videoWidth, H = v.videoHeight
-  const { x, y, w, h } = p.box
+  const { x, y, w, h } = b
   return {
     opacity: 1,
     left: `${((W - x - w) / W) * 100}%`,

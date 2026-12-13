@@ -1,36 +1,49 @@
 import * as ort from 'onnxruntime-web/webgpu'
-import * as tf from '@tensorflow/tfjs-core'
-import '@tensorflow/tfjs-backend-webgpu'
-import '@tensorflow/tfjs-backend-cpu'
+import ortMjs from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url'
+import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url'
 import { EMOTIONS, type Backend, type Box, type Emotion } from './types'
 
-const SIZE = 64
-let session: ort.InferenceSession | null = null
-let inputName = ''
-let backend: Backend = 'wasm'
-const scratch = document.createElement('canvas')
-scratch.width = scratch.height = SIZE
-const sctx = scratch.getContext('2d', { willReadFrequently: true })!
+/**
+ * HSEmotion EfficientNet-B0 (Savchenko, Apache-2.0), trained on AffectNet-8.
+ * Input: [1,3,224,224] RGB, ImageNet mean/std. Output: 8 logits in the order below.
+ */
+export const MODEL_ID = 'hsemotion-enet_b0_8_best_vgaf'
+const MODEL_URL = '/models/enet_b0_8_best_vgaf.onnx'
+const MODEL_CLASSES: Emotion[] = ['anger', 'contempt', 'disgust', 'fear', 'happiness', 'neutral', 'sadness', 'surprise']
+const SIZE = 224
+const MEAN = [0.485, 0.456, 0.406]
+const STD = [0.229, 0.224, 0.225]
+/** Size of the grayscale crop kept for optional feedback records. */
+export const CROP_SIZE = 64
 
-export async function loadEmotionModel(): Promise<Backend> {
+let session: ort.InferenceSession | null = null
+let backend: Backend = 'wasm'
+const input = new Float32Array(3 * SIZE * SIZE)
+
+const canvas = document.createElement('canvas')
+canvas.width = canvas.height = SIZE
+const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+const small = document.createElement('canvas')
+small.width = small.height = CROP_SIZE
+const sctx = small.getContext('2d', { willReadFrequently: true })!
+
+export async function loadEmotionModel(prefer: Backend = 'webgpu'): Promise<Backend> {
   if (session) return backend
-  ort.env.wasm.wasmPaths = '/ort/'
+  // Bundler-resolved URLs (not /public) so Vite dev and build both serve them locally.
+  ort.env.wasm.wasmPaths = { mjs: ortMjs, wasm: ortWasm }
   ort.env.wasm.numThreads = 1 // avoids SharedArrayBuffer / COOP+COEP requirement
 
-  // TF.js handles pre-processing tensors; prefer WebGPU, fall back to CPU.
-  const tfOk = await tf.setBackend('webgpu').catch(() => false)
-  if (!tfOk) await tf.setBackend('cpu')
-  await tf.ready()
-
-  const url = '/models/emotion-ferplus-8.onnx'
-  try {
-    session = await ort.InferenceSession.create(url, { executionProviders: ['webgpu'] })
-    backend = 'webgpu'
-  } catch {
-    session = await ort.InferenceSession.create(url, { executionProviders: ['wasm'] })
-    backend = 'wasm'
+  const order: Backend[] = prefer === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm']
+  for (const ep of order) {
+    try {
+      session = await ort.InferenceSession.create(MODEL_URL, { executionProviders: [ep], graphOptimizationLevel: 'all' })
+      backend = ep
+      break
+    } catch (e) {
+      if (ep === order[order.length - 1]) throw e
+    }
   }
-  inputName = session.inputNames[0]
+  await run(input) // warm-up: compiles shaders before the first real frame
   return backend
 }
 
@@ -41,37 +54,53 @@ function softmax(x: Float32Array): number[] {
   return e.map((v) => v / s)
 }
 
+async function run(x: Float32Array) {
+  if (!session) throw new Error('Emotion model not loaded')
+  const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, SIZE, SIZE]) })
+  const p = softmax(out[session.outputNames[0]].data as Float32Array)
+  const probs = {} as Record<Emotion, number>
+  MODEL_CLASSES.forEach((e, i) => (probs[e] = p[i]))
+  let label: Emotion = EMOTIONS[0]
+  for (const e of EMOTIONS) if (probs[e] > probs[label]) label = e
+  return { label, probs }
+}
+
 export interface Classification {
   label: Emotion
   probs: Record<Emotion, number>
   crop: Uint8ClampedArray
 }
 
-export async function classify(video: HTMLVideoElement, box: Box): Promise<Classification> {
-  if (!session) throw new Error('Emotion model not loaded')
-  // Crop the face into a 64x64 canvas, then grayscale it with TF.js.
-  sctx.drawImage(video, box.x, box.y, box.w, box.h, 0, 0, SIZE, SIZE)
-  const gray = tf.tidy(() => {
-    const rgb = tf.cast(tf.browser.fromPixels(scratch), 'float32') // [64,64,3]
-    const weights = tf.tensor2d([[0.299], [0.587], [0.114]]) // luma
-    return tf.matMul(tf.reshape(rgb, [SIZE * SIZE, 3]), weights) // [4096,1]
-  })
-  const data = (await gray.data()) as Float32Array
-  gray.dispose()
+/** Draws the face upright (roll removed) into the 224x224 canvas. */
+function drawAligned(video: HTMLVideoElement, box: Box) {
+  const cx = box.x + box.w / 2
+  const cy = box.y + box.h / 2
+  const k = SIZE / box.w
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, SIZE, SIZE)
+  ctx.translate(SIZE / 2, SIZE / 2)
+  ctx.rotate(-box.roll)
+  ctx.scale(k, k)
+  ctx.drawImage(video, -cx, -cy)
+}
 
-  const input = new ort.Tensor('float32', data, [1, 1, SIZE, SIZE])
-  const out = await session.run({ [inputName]: input })
-  const logits = out[session.outputNames[0]].data as Float32Array
-  const p = softmax(logits)
-  const probs = {} as Record<Emotion, number>
-  let best = 0
-  EMOTIONS.forEach((e, i) => {
-    probs[e] = p[i]
-    if (p[i] > p[best]) best = i
-  })
-  const crop = new Uint8ClampedArray(data.length)
-  for (let i = 0; i < data.length; i++) crop[i] = data[i]
-  return { label: EMOTIONS[best], probs, crop }
+export async function classify(video: HTMLVideoElement, box: Box): Promise<Classification> {
+  drawAligned(video, box)
+  const d = ctx.getImageData(0, 0, SIZE, SIZE).data
+  const plane = SIZE * SIZE
+  for (let i = 0, j = 0; i < plane; i++, j += 4) {
+    input[i] = (d[j] / 255 - MEAN[0]) / STD[0]
+    input[i + plane] = (d[j + 1] / 255 - MEAN[1]) / STD[1]
+    input[i + 2 * plane] = (d[j + 2] / 255 - MEAN[2]) / STD[2]
+  }
+  const r = await run(input)
+
+  sctx.drawImage(canvas, 0, 0, CROP_SIZE, CROP_SIZE)
+  const sd = sctx.getImageData(0, 0, CROP_SIZE, CROP_SIZE).data
+  const crop = new Uint8ClampedArray(CROP_SIZE * CROP_SIZE)
+  for (let i = 0, j = 0; i < crop.length; i++, j += 4) crop[i] = sd[j] * 0.299 + sd[j + 1] * 0.587 + sd[j + 2] * 0.114
+  return { ...r, crop }
 }
 
 export function disposeEmotionModel(): void {

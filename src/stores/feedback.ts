@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { openDB, type IDBPDatabase } from 'idb'
 import type { Emotion } from '../ml/types'
+import { CROP_SIZE, MODEL_ID } from '../ml/emotion'
 
 export interface FeedbackRecord {
   id?: number
@@ -14,7 +15,6 @@ export interface FeedbackRecord {
   crop?: string
 }
 
-const MODEL_ID = 'emotion-ferplus-8'
 let dbp: Promise<IDBPDatabase> | null = null
 const db = () =>
   (dbp ??= openDB('perceptimirror', 1, {
@@ -54,7 +54,7 @@ export const useFeedback = defineStore('feedback', () => {
 
   function exportJson() {
     const blob = new Blob(
-      [JSON.stringify({ version: 1, model: MODEL_ID, classes: 8, exportedAt: new Date().toISOString(), records: items.value }, null, 2)],
+      [JSON.stringify({ version: 1, model: MODEL_ID, classes: 8, cropSize: CROP_SIZE, exportedAt: new Date().toISOString(), records: items.value }, null, 2)],
       { type: 'application/json' },
     )
     const a = document.createElement('a')

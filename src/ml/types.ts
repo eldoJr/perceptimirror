@@ -15,6 +15,8 @@ export interface Box {
   y: number
   w: number
   h: number
+  /** Head roll in radians (eye line angle), used to align the crop. */
+  roll: number
 }
 
 export interface Prediction {

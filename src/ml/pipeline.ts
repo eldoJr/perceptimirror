@@ -9,7 +9,7 @@ let running = false
 let smooth: Record<Emotion, number> | null = null
 
 const ALPHA = 0.35 // EMA smoothing of probabilities
-const MIN_INTERVAL = 1000 / 15 // cap inference at ~15 Hz
+const CLASSIFY_INTERVAL = 120 // ms between emotion inferences
 
 export async function startPipeline(video: HTMLVideoElement) {
   const s = useSession()
@@ -32,41 +32,47 @@ export async function startPipeline(video: HTMLVideoElement) {
   }
   s.status = 'running'
   running = true
-  let last = 0
+  let lastClassify = 0
   let frames = 0
   let fpsT = performance.now()
   let busy = false
+  let lastVideoTime = -1
 
+  // Face tracking runs on every new video frame; the (slower, steadier) classifier runs at ~8 Hz.
   const tick = async (now: number) => {
     if (!running) return
     raf = requestAnimationFrame(tick)
-    if (busy || now - last < MIN_INTERVAL || video.readyState < 2) return
+    if (video.readyState < 2 || video.currentTime === lastVideoTime) return
+    lastVideoTime = video.currentTime
+    const box = detectFace(video, now)
+    s.box = box
+    frames++
+    if (now - fpsT >= 1000) {
+      s.fps = Math.round((frames * 1000) / (now - fpsT))
+      frames = 0
+      fpsT = now
+    }
+    if (!box) {
+      s.prediction = null
+      smooth = null
+      return
+    }
+    if (busy || now - lastClassify < CLASSIFY_INTERVAL) return
     busy = true
-    last = now
+    lastClassify = now
     try {
       const t0 = performance.now()
-      const box = detectFace(video, now)
-      if (!box) {
-        s.prediction = null
-        smooth = null
-      } else {
-        const c = await classify(video, box)
-        smooth = smooth ?? c.probs
-        const probs = {} as Record<Emotion, number>
-        let best: Emotion = 'neutral'
-        for (const e of EMOTIONS) {
-          probs[e] = smooth[e] * (1 - ALPHA) + c.probs[e] * ALPHA
-          if (probs[e] > probs[best]) best = e
-        }
-        smooth = probs
-        s.prediction = { label: best, probs, crop: c.crop, box, latencyMs: performance.now() - t0 }
+      const c = await classify(video, box)
+      if (!running) return
+      smooth = smooth ?? c.probs
+      const probs = {} as Record<Emotion, number>
+      let best: Emotion = 'neutral'
+      for (const e of EMOTIONS) {
+        probs[e] = smooth[e] * (1 - ALPHA) + c.probs[e] * ALPHA
+        if (probs[e] > probs[best]) best = e
       }
-      frames++
-      if (now - fpsT >= 1000) {
-        s.fps = Math.round((frames * 1000) / (now - fpsT))
-        frames = 0
-        fpsT = now
-      }
+      smooth = probs
+      s.prediction = { label: best, probs, crop: c.crop, box, latencyMs: performance.now() - t0 }
     } catch (e) {
       console.error(e)
     } finally {
@@ -86,6 +92,7 @@ export function stopPipeline(video?: HTMLVideoElement | null) {
   if (video) video.srcObject = null
   smooth = null
   s.prediction = null
+  s.box = null
   s.fps = 0
   if (s.status !== 'error') s.status = 'idle'
 }

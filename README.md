@@ -17,15 +17,15 @@ PerceptiMirror is a browser-based application that performs real-time face detec
 
 ## Run it
 ```bash
-npm install     # also copies WASM runtimes to public/ and downloads the two models (~39 MB)
+npm install     # also copies the MediaPipe WASM to public/ and downloads the two models (~20 MB)
 npm run dev     # http://localhost:5173, use Chrome/Edge for WebGPU
 npm run build
 ```
 
 ## How it works
 - `src/ml/face.ts`: MediaPipe Face Landmarker finds the face box.
-- `src/ml/emotion.ts`: the face is cropped to 64×64, converted to grayscale with TF.js (WebGPU backend), then classified by the FER+ ONNX model on onnxruntime-web (WebGPU, WASM fallback).
-- `src/ml/pipeline.ts`: camera loop at up to 15 Hz with probability smoothing.
+- `src/ml/emotion.ts`: the face crop is rotated upright using the eye line, resized to 224×224 RGB, then classified by [HSEmotion](https://github.com/HSE-asavchenko/face-emotion-recognition) EfficientNet-B0 (AffectNet-8, Apache-2.0) on onnxruntime-web (WebGPU, WASM fallback).
+- `src/ml/pipeline.ts`: face tracking on every video frame, emotion inference at ~8 Hz with smoothing.
 - `src/stores/feedback.ts`: opt-in corrections saved in IndexedDB, exportable as JSON. Face crops are stored only if the user enables them.
 - All models and runtimes are served locally. No network calls are made at runtime.
 

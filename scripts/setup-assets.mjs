@@ -12,9 +12,6 @@ function copyDir(from, to, filter = () => true) {
   for (const f of readdirSync(from)) if (filter(f)) cpSync(join(from, f), join(to, f))
 }
 
-copyDir(join(root, 'node_modules/onnxruntime-web/dist'), join(pub, 'ort'), (f) =>
-  /^ort-wasm-simd-threaded.*\.(wasm|mjs)$/.test(f),
-)
 copyDir(join(root, 'node_modules/@mediapipe/tasks-vision/wasm'), join(pub, 'mediapipe'))
 
 const models = [
@@ -23,8 +20,8 @@ const models = [
     'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
   ],
   [
-    'emotion-ferplus-8.onnx',
-    'https://github.com/onnx/models/raw/refs/heads/main/validated/vision/body_analysis/emotion_ferplus/model/emotion-ferplus-8.onnx',
+    'enet_b0_8_best_vgaf.onnx',
+    'https://raw.githubusercontent.com/HSE-asavchenko/face-emotion-recognition/main/models/affectnet_emotions/onnx/enet_b0_8_best_vgaf.onnx',
   ],
 ]
 mkdirSync(join(pub, 'models'), { recursive: true })
